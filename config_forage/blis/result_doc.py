@@ -1,4 +1,4 @@
-"""Read a BLIS Result document (v0.15.0: schema 1; v0.16.0: schema 2) into the flat metrics a v0.14.0 run printed.
+"""Read a BLIS Result document (v0.15.0: schema 1; v0.16.0: schema 2; v0.20.0: schema 4) into the flat metrics a v0.14.0 run printed.
 
 From v0.15.0, `blis run` prints one blis-schemas Result (`kind: Result`) on stdout and nothing else
 (inference-sim docs/guide/results.md:3-8). Scoring here (run_blis._completion_issue,
@@ -79,6 +79,13 @@ relies on that meaning: an admission-shedding run must show fewer injected than 
 injected_requests is `generated` less `dropped.admission_rejected`; with no admission rejections, as
 in every run here, it is `generated`, D2's mapping. The other drop reasons (routing, gateway,
 unservable) stay in it, as they did in v0.15.0's injected.
+
+SCHEMA_4 (BLIS v0.20.0, 3f4234d). The document is inference-sim v0.20.0's own
+substrate/contracts/spec/result (`schema_version: 4`, result.go:39-48). Schema 3 made each top-level
+figure state its scope, and schema 4 added the `estimate` block (replications and intervals); neither
+moved a field read here. The v0.20.0 field map (testdata/result-field-map.md, checked by
+cmd/result_fieldmap_test.go) gives every flat key above the schema 2 home, so schema 4 is read with
+the schema 2 table.
 """
 
 from __future__ import annotations
@@ -172,7 +179,7 @@ def _cluster_v2(doc: dict) -> dict:
 
 def parse_result_document(stdout: str, version: int = 1) -> tuple[dict, list[dict]]:
     """(metrics, metrics_all_instances) from a BLIS Result document of schema `version` (1: v0.15.0,
-    2: v0.16.0): the cluster's flat metrics with instance_id "cluster", and each instance's for a run
+    2: v0.16.0, 4: v0.20.0): the cluster's flat metrics with instance_id "cluster", and each instance's for a run
     of more than one. ValueError when stdout is not one JSON document of kind Result at that
     schema_version, or a cluster or instance entry lacks a field the tables above read (or holds a
     non-number there)."""
@@ -185,7 +192,7 @@ def parse_result_document(stdout: str, version: int = 1) -> tuple[dict, list[dic
         raise ValueError(f"stdout is not a BLIS Result document (kind {kind!r})")
     if doc.get("schema_version") != version:
         raise ValueError(f"Result document is schema_version {doc.get('schema_version')!r}, expected {version}")
-    if version == 2:
+    if version in (2, 4):                   # schema 4 keeps every schema 2 home (SCHEMA_4 above)
         metrics, engine, where = _cluster_v2(doc), (doc.get("reports") or {}).get("engine") or {}, \
             "reports.engine.instances"
     else:

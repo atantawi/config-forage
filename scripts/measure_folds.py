@@ -39,18 +39,18 @@ DROPPED = ("name", "runtime.wall_clock_s", "runtime.started_utc", "input.scenari
            "input.deployment.name", "input.deployment.pools[*].engine")
 
 
-def pairs(redundant: tuple[int, int], inert: bool = True):
+def pairs(redundant: tuple[int, int], inert: bool = True, aliases: dict | None = None):
     """(name, claim, variant, its canonical form); name is a FOLDS entry, "inert:<field>" or "control"
     (a value BLIS prices, which must move the metrics). `redundant`: the two num_redundant_experts
-    counts EPLB-on variants use (each must fit in memory and keep the EP width dividing the experts)."""
+    counts EPLB-on variants use (each must fit in memory and keep the EP width dividing the experts).
+    `aliases`: the engine release's all2all renames (run_blis.ENGINE_RELEASES), default 0.32.0's."""
+    aliases = aliases if aliases is not None else run_blis.ENGINE_RELEASES["0.32.0"]["all2all_aliases"]
     r0 = redundant[0]
     out = [
     ("long_prefill_token_threshold_zero", "lptt 0 = absent", {"long_prefill_token_threshold": 0}, {}),
     ("all2all_default", "allgather_reducescatter = absent", {"all2all_backend": "allgather_reducescatter"}, {}),
-    ("all2all_alias", "pplx = allgather_reducescatter", {"all2all_backend": "pplx"},
-     {"all2all_backend": "allgather_reducescatter"}),
-    ("all2all_alias", "naive = allgather_reducescatter", {"all2all_backend": "naive"},
-     {"all2all_backend": "allgather_reducescatter"}),
+    *[("all2all_alias", f"{a} = {b}", {"all2all_backend": a}, {"all2all_backend": b})
+      for a, b in aliases.items()],
     ("eplb_disabled", "eplb off = absent", {"eplb": {"enable_eplb": False}}, {}),
     ("eplb_disabled", f"eplb off, {r0} redundant = absent",
      {"eplb": {"enable_eplb": False, "num_redundant_experts": r0}}, {}),
@@ -104,6 +104,9 @@ def main(argv=None) -> int:
     p.add_argument("--redundant", default="32,64", help="two num_redundant_experts counts (default 32,64)")
     p.add_argument("--no-inert", action="store_true", help="skip the inert eplb field pairs (for a stack "
                    "whose BLIS refuses window_size and step_interval itself, as v0.16.0 does)")
+    p.add_argument("--pairs", help="comma-separated pair names to run (default: all); a control runs with "
+                   "the pairs about its knob (long_prefill_token_threshold or eplb). For a stack that "
+                   "refuses a knob outright (Stack.refused_keys), e.g. v0.20.0: long_prefill_token_threshold_zero")
     p.add_argument("--set", default="{}", help="JSON merged into the base config, e.g. a model that needs "
                    'more memory for redundant experts: \'{"gpu_memory_utilization": 0.95}\'')
     a = p.parse_args(argv)
@@ -113,7 +116,8 @@ def main(argv=None) -> int:
     env = BlisEnv.from_env() if "BLIS_SCENARIOS" in os.environ else BlisEnv(
         *(os.environ[k] for k in ("BLIS_BIN", "BLIS_CATALOG", "BLIS_REGISTRY")), tempfile.mkdtemp(prefix="cf-folds-"))
     check_binary(env, stack)
-    raw = replace(stack, measured_folds=frozenset(), inert_block_fields={})   # nothing folded or refused
+    # nothing folded or refused, so every variant reaches BLIS as written
+    raw = replace(stack, measured_folds=frozenset(), inert_block_fields={}, refused_keys={})
     n = requests_for(base["concurrency"], a.num_requests_base)
     cache: dict[str, dict] = {}
 
@@ -137,12 +141,20 @@ def main(argv=None) -> int:
             cache[k] = comparable(out["stdout"])
         return cache[k]
 
-    print(f"stack {stack.name}, engine {ev}, {a.model}/{a.hardware}/{a.workload}, 1 x tp4*dp2 + EP, "
+    shape = f"1 x tp{base['tp']}*dp{base['dp']}" + (" + EP" if base["enable_expert_parallel"] else "")
+    print(f"stack {stack.name}, engine {ev}, {a.model}/{a.hardware}/{a.workload}, {shape}, "
           f"c=64, {n} requests, seed 0; base {base}\n")
     print(f"compared: BLIS stdout less {', '.join(DROPPED)}\n")
     print("| fold / field | claim | identical |\n|---|---|---|")
     verdict: dict[str, bool] = {}
-    for name, claim, v, canon in pairs(tuple(int(x) for x in a.redundant.split(",")), not a.no_inert):
+    todo = pairs(tuple(int(x) for x in a.redundant.split(",")), not a.no_inert,
+                 run_blis.ENGINE_RELEASES[ev]["all2all_aliases"])
+    if a.pairs:
+        keep = set(a.pairs.split(","))
+        knobs = {"long_prefill_token_threshold" if n.startswith("long_prefill") else "eplb"
+                 for n in keep if n.startswith(("long_prefill", "eplb", "inert:"))}
+        todo = [t for t in todo if t[0] in keep or (t[0] == "control" and any(next(iter(t[2])) == k for k in knobs))]
+    for name, claim, v, canon in todo:
         same = observed(v) == observed(canon)
         print(f"| {name} | {claim} | {'yes' if same else 'no'} |")
         if name != "control":

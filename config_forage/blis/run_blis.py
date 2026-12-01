@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Vendored from inference-sim/blis-config-search (Apache-2.0) at 1a6dc6fa89b7c3569b409b9b5c92143267dd80ad,
-# then modified for BLIS v0.14.0, v0.15.0 and v0.16.0 (see NOTICE; per-stack tables in config_forage.blis.stacks): routing goes through the embedded llm-d router, which
+# then modified for BLIS v0.14.0, v0.15.0, v0.16.0 and v0.20.0 (see NOTICE; per-stack tables in config_forage.blis.stacks): routing goes through the embedded llm-d router, which
 # the scenario's `router:` block configures with an EndpointPickerConfig (epp_config, or the flat router
 # knobs of config_forage.router); the BLIS-native routing/admission flags were removed in v0.12.0. DP
 # load balancing is a pool parallel field.
@@ -83,6 +83,21 @@ ENGINE_RELEASES = {
                              "passthrough"),
         "all2all_default": "allgather_reducescatter",
         "all2all_aliases": {"pplx": "allgather_reducescatter", "naive": "allgather_reducescatter"},
+    },
+    # 0.34.0: from inference-sim v0.20.0 engines/vllm/core/rulepack/v0_33/pack.go:138-142 (All2AllBackends:
+    # seventeen, 0.32.0's fourteen and alltoall_batched, auto, mori) and :331-337 (DefaultAll2AllBackend
+    # "auto", which AutoAll2AllBackend resolves to allgather_reducescatter; All2AllBackendRenames, one more:
+    # the deprecated flashinfer_all2allv runs as flashinfer_nvlink_two_sided)
+    "0.34.0": {
+        "all2all_backends": ("naive", "allgather_reducescatter", "pplx", "deepep_high_throughput",
+                             "deepep_low_latency", "deepep_v2", "flashinfer_all2allv",
+                             "flashinfer_nvlink_one_sided", "flashinfer_nvlink_two_sided",
+                             "mori_high_throughput", "mori_low_latency", "mori", "moonep", "nixl_ep",
+                             "alltoall_batched", "passthrough", "auto"),
+        "all2all_default": "allgather_reducescatter",
+        "all2all_aliases": {"pplx": "allgather_reducescatter", "naive": "allgather_reducescatter",
+                            "auto": "allgather_reducescatter",
+                            "flashinfer_all2allv": "flashinfer_nvlink_two_sided"},
     },
 }
 DEFAULT_ENGINE_VERSION = "0.29.0"   # the CLI's --engine-version default
@@ -209,11 +224,16 @@ def classify_config(config, engine_version=DEFAULT_ENGINE_VERSION, stack=V014):
     translated to epp_config first, and measured no-op engine values dropped (canonical_config).
     router is {} or {"epp_config": <EndpointPickerConfig dict>}."""
     check_stack_engine(engine_version, stack)
+    for k in config:
+        if k in stack.refused_keys:
+            raise ConfigError(f"{k!r}: {stack.refused_keys[k]}")
     try:
         config = router_knobs.to_blis(config)
     except ValueError as e:
         raise ConfigError(str(e)) from None
-    parallel, engine, cli, router = dict(PARALLEL_DEFAULTS), dict(ENGINE_DEFAULTS), {}, {}
+    # a default the stack leaves to the engine (Stack.unstated_defaults) is not written
+    engine = {k: v for k, v in ENGINE_DEFAULTS.items() if k not in stack.unstated_defaults}
+    parallel, cli, router = dict(PARALLEL_DEFAULTS), {}, {}
     raw_engine = {k: config[k] for k in ("all2all_backend", "long_prefill_token_threshold") if k in config}
     check_engine_values({"max_model_len": config.get("max_model_len", ENGINE_DEFAULTS["max_model_len"]),
                          **raw_engine}, engine_version)
@@ -458,12 +478,43 @@ def pool_nodes(parallel, num_instances=1):
     return max(1, -(-total // GPUS_PER_NODE))           # ceil(total / 8)
 
 
+def stack_engine(engine, stack):
+    """`engine` with each key `stack` renamed moved to its path (Stack.engine_key_paths), in place of
+    the key: {"cudagraph_mode": "FULL"} -> {"compilation_config": {"cudagraph_mode": "FULL"}}. A
+    sub-block's fields move one by one ("<block>.<field>"), so on v0.20.0 {"eplb": {"enable_eplb":
+    true, "num_redundant_experts": 32}} -> {"enable_eplb": true, "eplb_config":
+    {"num_redundant_experts": 32}}."""
+    paths, out = stack.engine_key_paths, {}
+
+    def put(path, v):
+        *outer, last = path
+        d = out
+        for p in outer:
+            d = d.setdefault(p, {})
+        d[last] = v
+    for k, v in engine.items():
+        if isinstance(v, dict) and any(p.startswith(f"{k}.") for p in paths):
+            for f, x in v.items():
+                put(paths.get(f"{k}.{f}", (k, f)), x)
+        else:
+            put(paths.get(k, (k,)), v)
+    return out
+
+
 def scenario_yaml(model, hardware, engine_version, parallel, engine, name, num_instances=1,
-                  fabric=DEFAULT_FABRIC, epp_file=None, coefficients=COEFFICIENTS):
+                  fabric=DEFAULT_FABRIC, epp_file=None, coefficients=COEFFICIENTS, stack=None):
     """Render a two-doc Scenario+Deployment YAML (no external yaml dep). Omitted engine keys (e.g.
     quantization when unset) let the checkpoint/engine govern. `epp_file` (a file name in the same
     directory) becomes the Deployment's router block; without it the router runs its built-in
-    default configuration. `coefficients` are the stack's registry sets (Stack.coefficients)."""
+    default configuration. `coefficients` are the stack's registry sets (Stack.coefficients). `stack`
+    (default: the v0.14.0 spelling) decides how the engine is named (Stack.engine_header) and where
+    renamed engine keys go (Stack.engine_key_paths)."""
+    stack = stack or V014
+    if stack.engine_header == "engine-kind":
+        header = "engine:\n  kind: vllm"    # the build fixes the release; v0.19.0 on refuses a stated one
+    else:
+        header = f'engine_version: "{engine_version}"'
+    engine = stack_engine(engine, stack)
     def block(d, indent):
         # a mapping value (an engine sub-block, e.g. eplb) is written as a nested block under its key
         pad = " " * indent
@@ -476,7 +527,7 @@ def scenario_yaml(model, hardware, engine_version, parallel, engine, name, num_i
     fabric_line = f"\n  fabric: {fabric}" if nodes > 1 else ""
     return f"""kind: Scenario
 name: {name}
-engine_version: "{engine_version}"
+{header}
 model: {model}
 coefficients: [{", ".join(coefficients)}]
 cluster:
@@ -522,7 +573,7 @@ def write_epp(scenarios_dir, epp_config):
 
 
 def write_scenario(scenarios_dir, model, hardware, engine_version, parallel, engine, num_instances=1,
-                   fabric=DEFAULT_FABRIC, epp_file=None, coefficients=COEFFICIENTS):
+                   fabric=DEFAULT_FABRIC, epp_file=None, coefficients=COEFFICIENTS, stack=None):
     """Write a scenario ATOMICALLY (temp + os.replace) so concurrent pool workers never read a
     half-written file for the same hashed deployment; return its file name.
 
@@ -540,7 +591,7 @@ def write_scenario(scenarios_dir, model, hardware, engine_version, parallel, eng
     os.makedirs(scenarios_dir, exist_ok=True)
     _publish(os.path.join(scenarios_dir, name + ".yaml"),
              scenario_yaml(model, hardware, engine_version, parallel, engine, name, num_instances,
-                           fabric, epp_file, coefficients))
+                           fabric, epp_file, coefficients, stack))
     return name + ".yaml"
 
 
@@ -579,7 +630,7 @@ def build_cmd(blis, catalog, registry, scenarios_dir, scenario_name, shape, num_
 
 
 # Stack.result_format -> the Result schema_version result_doc reads
-RESULT_DOC_VERSIONS = {"result-doc": 1, "result-doc-v2": 2}
+RESULT_DOC_VERSIONS = {"result-doc": 1, "result-doc-v2": 2, "result-doc-v4": 4}
 
 
 def _record_shell(config, phase):
@@ -615,7 +666,8 @@ def run_one(blis, catalog, registry, scenarios_dir, model, hardware, engine_vers
     engine.setdefault("block_size", default_block_size(catalog, model))
     epp_file = write_epp(scenarios_dir, router["epp_config"]) if router else None
     scenario_name = write_scenario(scenarios_dir, model, hardware, engine_version, parallel, engine,
-                                   num_instances, epp_file=epp_file, coefficients=stack.coefficients)
+                                   num_instances, epp_file=epp_file, coefficients=stack.coefficients,
+                                   stack=stack)
     cmd = build_cmd(blis, catalog, registry, scenarios_dir, scenario_name, shape,
                     num_requests, seed, horizon, defaults, cli, stack.embedded_data)
     t0 = time.time()
