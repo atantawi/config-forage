@@ -65,6 +65,45 @@ class Stack:
     # catalog is still read here, for workload presets and model graphs: it must be the same data,
     # so for such a stack catalog_tag and registry_tag are the blis-substrate release BLIS embeds.
     embedded_data: bool = False
+    # how the generated scenario names the engine: "engine_version" (a top-level `engine_version:`
+    # line, through v0.16.0) or "engine-kind" (an `engine: {kind: vllm}` block with no release, which
+    # the build fixes: v0.19.0 on refuses engine.version)
+    engine_header: str = "engine_version"
+    # candidate engine key -> its path in the scenario's engine block where this stack renamed it
+    # (run_blis.stack_engine); a sub-block field is keyed "<block>.<field>"; a key absent here is
+    # written under its own name
+    engine_key_paths: dict = field(default_factory=dict, hash=False)
+    # {candidate key: reason}: keys this stack refuses outright, before a run (run_blis.classify_config)
+    refused_keys: dict = field(default_factory=dict, hash=False)
+    # run_blis.ENGINE_DEFAULTS keys this stack does not state when a candidate leaves them out, so the
+    # engine's own default applies (v0.20.0: cudagraph_mode, whose vLLM 0.34.0 default is
+    # FULL_AND_PIECEWISE, not ENGINE_DEFAULTS' PIECEWISE)
+    unstated_defaults: frozenset = frozenset()
+
+
+V020_REFUSED_KEYS = {
+    k: (f"--{k.replace('_', '-')} was removed in BLIS v0.19.0: the engine block's scheduling_policy "
+        f"decides it, so it is not a knob here")
+    for k in ("scheduler", "preemption_policy")}
+# v0.18.0 renamed engine keys to vLLM's own spelling (engines/vllm/fields.json at v0.20.0): the
+# eplb block became enable_eplb beside an eplb_config block. engines/vllm/fields.json marks
+# all2all_backend and the EPLB fields not_modelled, but at dp > 1 BLIS v0.20.0 prices both (measured,
+# docs/experiments/v020-folds.md: the backends move minimax-m2.7/h100 tp4*dp2 from 1063 to 2802 tok/s,
+# and redundant experts move throughput and KV capacity), so both stay knobs.
+V020_ENGINE_KEY_PATHS = {"cache_dtype": ("kv_cache_dtype",),
+                         "cudagraph_mode": ("compilation_config", "cudagraph_mode"),
+                         "eplb.enable_eplb": ("enable_eplb",),
+                         "eplb.num_redundant_experts": ("eplb_config", "num_redundant_experts")}
+# BLIS v0.20.0 refuses these itself when stated away from vLLM's default ("eplb.window_size (vLLM's
+# eplb_config.window_size) is not modelled", inference-sim#2430); refused here first, before a run.
+# Re-measured on v0.20.0, engine 0.34.0 (scripts/measure_folds.py; docs/experiments/v020-folds.md), on
+# minimax-m2.7/h100 tp4*dp2 + EP and kimi-k2.5/h200 tp8*dp2 + EP. all2all_alias is out, as on v0.16.0
+# (the Result records the rename). eplb_disabled is out: BLIS v0.20.0 refuses EPLB off with redundant
+# experts stated (vLLM refuses it at startup), so dropping the block would run a refused config.
+V020_FOLDS = frozenset({"long_prefill_token_threshold_zero", "all2all_default", "eplb_zero_redundant"})
+V020_INERT_BLOCK_FIELDS = {"eplb": {
+    f: "not modelled in BLIS v0.20.0: it refuses a value other than vLLM's default (inference-sim#2430)"
+    for f in ("window_size", "step_interval")}}
 
 
 STACKS: dict[str, Stack] = {
@@ -99,6 +138,25 @@ STACKS: dict[str, Stack] = {
         V016_FOLDS, V016_INERT_BLOCK_FIELDS, "result-doc-v2",
         # blis-vllm v0.32.0-blis.2 still refuses pp with dp > 1 (core/vllm/config.go:379)
         pipeline_parallel=True, embedded_data=True),
+    "v0.20.0": Stack(
+        "v0.20.0",
+        ("inference-sim v0.20.0 3f4234d44395cc0f084a4e7e832047e683d7fbdf", "substrate v0.20.0",
+         "vllm 0.34.0+0fda86a35419", "router v1.0.0-blis.6", "data embedded", "workload as token-shape flags"),
+        # catalog and registry: inference-sim's own substrate/ (a directory of the repository since
+        # v0.19.0), embedded in the binary; config-forage reads substrate/catalog and substrate/registry
+        # of the same checkout, which `git describe` names by the release tag
+        "3f4234d44395cc0f084a4e7e832047e683d7fbdf", "v0.20.0", "v0.20.0", "0.34.0",
+        V014_COEFFICIENTS + ("cost-model-fabric",),
+        # re-measured on v0.20.0 (scripts/measure_folds.py; docs/experiments/v020-folds.md)
+        V020_FOLDS, V020_INERT_BLOCK_FIELDS, "result-doc-v4",
+        # measured: kimi-k2.5/h200 1 x tp8*pp2 prices apart from tp8
+        pipeline_parallel=True, embedded_data=True, engine_header="engine-kind",
+        engine_key_paths=V020_ENGINE_KEY_PATHS, refused_keys=V020_REFUSED_KEYS,
+        # BLIS v0.20.0 takes an unstated mode as vLLM's default, FULL_AND_PIECEWISE
+        # (engines/vllm/core/vllm/config.go:974); stating PIECEWISE would price another engine. With it
+        # unstated, 12/12 sampled rows of public blis-config-search's v0.20.0 kimi multidoc report
+        # (79237b96) reproduce bit-exactly through run_one; with PIECEWISE stated, 2/12.
+        unstated_defaults=frozenset({"cudagraph_mode"})),
 }
 DEFAULT_STACK = "v0.14.0"
 
