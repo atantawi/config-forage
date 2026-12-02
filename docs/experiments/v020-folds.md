@@ -65,9 +65,11 @@ not identical: all2all_alias
 ## kimi-k2.5/h200/chatbot, v0.20.0
 
 tp8·dp2 (two nodes). The fold base states `quantization: fp8`, carried over from the v0.16.0
-fixtures, though kimi-k2.5's checkpoint is int4. With fp8 stated, tp4·dp2 leaves no room for KV on
-H200 on this stack (127.3 GiB of fixed occupancy per rank against a 125.8 GiB budget), and one tp8
-node holds 0.81 GiB of KV against the 1.07 GiB a 32768-token request needs. With the checkpoint's own
+fixtures, though kimi-k2.5's checkpoint is int4. With fp8 stated, under the engine's default
+cudagraph mode (FULL_AND_PIECEWISE), tp4·dp2 leaves no room for KV on H200 on this stack (127.6 GiB
+of fixed occupancy per rank against a 125.8 GiB budget; 127.3 GiB with PIECEWISE stated), and at tp8
+each rank has 0.81 GiB of KV available against the 1.07 GiB it needs for one 32768-token request
+(the engine's startup check, applied per worker). With the checkpoint's own
 int4 weights (no `quantization` stated; fp8 KV, chatbot, c = 64, 256 requests, seed 0), both layouts
 run: tp4·dp2 at 1794.8 tok/s and tp8 at 2008.6 tok/s. So these refusals describe the fp8 override,
 not kimi on H200.
