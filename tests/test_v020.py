@@ -6,9 +6,10 @@ file and command line, with `request_rows` emptied to keep them small (the parse
   result-v020-kimi-2inst.json  the same with num_instances 2
 (v0.16.0's fixtures are tp4*dp2 + EP. With `quantization: fp8` stated, as these fixtures do on kimi-k2.5's
 int4 checkpoint, and the engine's default cudagraph mode, that layout leaves no room for KV on H200 on
-v0.20.0, 127.6 GiB of fixed occupancy per rank against a 125.8 GiB budget, and at tp8 each rank has
-0.81 GiB of KV available against the 1.07 GiB it needs for one 32768-token request. With the
-checkpoint's own int4 weights both layouts run: docs/experiments/v020-folds.md.)
+v0.20.0, 127.6 GiB of fixed occupancy per rank against a 125.8 GiB budget, and at tp8*dp1 each rank has
+0.81 GiB of KV available against the 1.07 GiB it needs for one 32768-token request; tp8*dp2, the
+fixtures' layout, runs. With the checkpoint's own int4 weights both refused layouts run:
+docs/experiments/v020-folds.md.)
 """
 
 import json
