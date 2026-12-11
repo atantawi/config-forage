@@ -322,3 +322,24 @@ added in the PR #3 review, show the prefix-cache weight flat too (0%).
   `test_axis_whose_labelled_elites_all_weigh_zero_is_unchanged`. The hard scheme is not affected.
 - **New tool:** `scripts/bsa_sweep.py` runs BsaSearcher settings over a cached grid (no BLIS runs).
 
+## 2026-12-11 — BLIS v0.24.2 released; what changed since our v0.20.0 stack
+
+- **v0.24.2 itself** (2026-12-11, inference-sim#2952) models vLLM's DeepGEMM MegaMoE per model and refuses
+  it as vLLM does: on SM90, without EP, GLM-5.3 above TP1, MiniMax M3 with MTP. Our scenarios are H100
+  and H200 (SM90), so MegaMoE is unreachable; the release says default-MoE pricing is unchanged for every
+  model. Also: EPLB's redundant-expert count resolves as vLLM does, and #2910 refuses EPLB layouts whose
+  experts do not divide the EP width. No space here sets EPLB knobs; only the fold bases in
+  `scripts/measure_folds.py` do.
+- **v0.21.0:** `blis front` (a learned decision stage over candidates' Results), benchmark protocols as
+  workload presets (`guidellm-concurrent`, `vllm-bench-serve`, `inferencex-serving`), engine rules moved
+  out of the cost model with no price change. vLLM unchanged at 0.34.0.
+- **v0.22.0:** SGLang P/D, decode context parallelism, per-pool memory in the Result. vLLM unchanged.
+- **v0.23.0:** `blis estimate`, a reduced steady-state evaluator returning the same Result, 3.0× (c = 4)
+  to 20.5× (c = 512) faster than run on gpt-oss-120b H100 tp2; held-out InferenceX MdAPE TTFT / TPOT /
+  throughput 20.7 / 11.3 / 11.1 against run's 15.7 / 10.9 / 10.7.
+- **v0.24.0:** vLLM pin `3b3ffc977c2a` (engine label `vllm 0.35.0+3b3ffc977c2a`): `attention_backend`,
+  all2all `auto` resolution, extensible-KV default, KV-skip block alignment. Result schema stays 4.
+  **v0.24.1:** Ergo/GB200 fixes (KV at raised block size, MegaMoE decode).
+- **Decision:** no rebase of existing results. A v0.24.2 stack is added when a new scenario needs it,
+  with folds re-measured; `blis estimate` is to be tested as a screening tier against the S-chat grid.
+  Plan in `docs/next-steps.md`.
