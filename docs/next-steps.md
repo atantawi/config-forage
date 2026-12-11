@@ -41,6 +41,16 @@ Add upstream's skill-driven experiment design ([blis-config-search PR #22](https
 - **Pins.** PR #22 was merged on 2026-10-30; pin the blis-config-search `main` commit the arm uses. It targets BLIS v0.12.0 and we run v0.14.0; the knob names match RFC #21, so the translation is mechanical.
 - **Request count.** The merged sweeper still runs `max(80, 4c)` requests (`scripts/run_experiment.py:613`). The arm scores configs with our 1280-request probe, so this does not affect it. The issue is already raised in our first RFC #21 comment.
 
+## BLIS v0.24.2 (assessed 2026-12-11)
+
+Our newest stack is v0.20.0 (vLLM 0.34.0). Upstream has since released v0.21.0 to v0.24.2. Existing
+results stay valid on their own stacks; none is moved. Details: research log, 2026-12-11.
+
+- **A v0.24.2 stack, only when a new scenario needs it** (S-large is the likely first). v0.24.0 moved the vLLM pin to `0.35.0+3b3ffc977c2a` (all2all `auto` resolution, a new `attention_backend` setting, KV defaults), so runs are not byte-identical to v0.20.0. Steps: a `Stack` entry in `config_forage/blis/stacks.py`; re-measure the folds with `scripts/measure_folds.py` (`all2all_default` especially); check the fold bases' `num_redundant_experts` against the new refusal of EPLB layouts whose experts do not divide the EP width (inference-sim#2910); regrid only the scenarios we keep.
+- **`blis estimate` as a cheap screening tier** (v0.23.0). Same scenario and Result document as `blis run`, 3–30× faster, by a reduced steady-state form. Upstream's held-out error is close to run on TPOT and throughput, worse on TTFT (MdAPE 20.7 vs 15.7%). Test it against the S-chat grid before relying on it: our SLO is on ITL p99, and a reduced form may miss tails. If it holds, it subsumes the cheap c = 1 pre-check below and makes S-large much cheaper (screen with estimate, confirm near the SLO edge and the incumbent with run).
+- **`blis front` as a baseline or related work** (v0.21.0): BLIS's own learned decision stage, which predicts the Pareto front of throughput per GPU, interactivity and TTFT from candidates' Results.
+- **Not relevant to our spaces:** v0.24.2's MegaMoE (`moe_backend: deep_gemm_mega_moe`) is refused on SM90, so on every H100/H200 scenario we have; default-MoE pricing is unchanged.
+
 ## Other open items
 
 - **Cheap c = 1 pre-check:** a config whose ITL at c = 1 already breaks the SLO fails after one run,
